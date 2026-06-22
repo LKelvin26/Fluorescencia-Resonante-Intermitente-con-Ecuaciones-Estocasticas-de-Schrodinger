@@ -1,0 +1,7 @@
+Omega 3.5
+Delta 0.0
+ga 0.015
+gd 0.05
+g 1
+tmax 100
+nt 0.001

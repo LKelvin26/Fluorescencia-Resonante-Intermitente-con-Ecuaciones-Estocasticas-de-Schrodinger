@@ -1,0 +1,722 @@
+import numpy as np
+import qutip as qt
+import numpy as np
+import qutip as qt
+
+
+# ============================================================
+# SISTEMA ATÓMICO
+# ============================================================
+
+class AtomicSystem:
+
+    def __init__(self, level_scheme="2LA"):
+
+        self.level_scheme = level_scheme
+
+        # =====================================================
+        # 2 NIVELES
+        # =====================================================
+
+        if level_scheme == "2LA":
+
+            self.N = 2
+
+            # Base
+            self.e = qt.basis(self.N, 0)
+            self.g = qt.basis(self.N, 1)
+
+            # Proyectores
+            self.Aee = self.e * self.e.dag()
+            self.Agg = self.g * self.g.dag()
+
+            # Operadores de transición
+            self.Aeg = self.e * self.g.dag()
+            self.Age = self.g * self.e.dag()
+
+            # Observables
+            self.pop_ops = {
+                "e": self.Aee,
+                "g": self.Agg
+            }
+
+        # =====================================================
+        # 3 NIVELES
+        # =====================================================
+
+        elif level_scheme == "3LA":
+
+            self.N = 3
+
+            # Base
+            self.e = qt.basis(self.N, 0)
+            self.a = qt.basis(self.N, 1)
+            self.g = qt.basis(self.N, 2)
+
+            # Proyectores
+            self.Aee = self.e * self.e.dag()
+            self.Aaa = self.a * self.a.dag()
+            self.Agg = self.g * self.g.dag()
+
+            # Operadores de transición
+            self.Aeg = self.e * self.g.dag()
+            self.Age = self.g * self.e.dag()
+
+            self.Aea = self.e * self.a.dag()
+            self.Aae = self.a * self.e.dag()
+
+            self.Aga = self.g * self.a.dag()
+            self.Aag = self.a * self.g.dag()
+
+            # Observables
+            self.pop_ops = {
+                "e": self.Aee,
+                "a": self.Aaa,
+                "g": self.Agg
+            }
+
+        else:
+            raise ValueError(
+                "level_scheme debe ser '2LA' o '3LA'"
+            )
+
+
+# ============================================================
+# HETERODYNE TRAJECTORIES
+# ============================================================
+
+class HeterodyneTrajectories:
+
+    """
+    Trayectorias cuánticas heterodinas
+    para sistemas de 2 y 3 niveles.
+    """
+
+    # ========================================================
+    # CONSTRUCTOR GENERAL
+    # ========================================================
+
+    def __init__(
+        self,
+        atom,
+        H,
+        psi0,
+        times,
+        C_meas,
+        C_unobs=None,
+        eta=1.0,
+        use_hybrid_jumps=True,
+        seed=None
+    ):
+
+        self.atom = atom
+
+        self.level_scheme = atom.level_scheme
+        self.pop_ops = atom.pop_ops
+
+        self.H = H
+        self.psi0 = psi0
+
+        self.times = times
+        self.dt = float(times[1] - times[0])
+        self.steps = len(times)
+
+        self.c = C_meas
+
+        self.unobs = (
+            C_unobs if C_unobs is not None else []
+        )
+
+        self.eta = eta
+
+        self.use_hybrid = (
+            use_hybrid_jumps
+            and self.level_scheme == "3LA"
+        )
+
+        self.rng = np.random.default_rng(seed)
+
+        # H_eff
+        self.CdagC_sum = self.c.dag() * self.c
+
+        for Cu in self.unobs:
+            self.CdagC_sum += Cu.dag() * Cu
+
+    # ========================================================
+    # FACTORY: 2 NIVELES
+    # ========================================================
+
+    @classmethod
+    def from_two_level_system(
+        cls,
+        Omega,
+        Delta,
+        g,
+        times,
+        initial_state="g",
+        eta=1.0,
+        seed=None
+    ):
+
+        atom = AtomicSystem("2LA")
+
+        H = (
+            -Delta * atom.Aee
+            + 0.5 * Omega * (
+                atom.Aeg + atom.Age
+            )
+        )
+
+        # Estado inicial
+        if initial_state == "g":
+            psi0 = atom.g
+
+        elif initial_state == "e":
+            psi0 = atom.e
+
+        else:
+            raise ValueError(
+                "Estado inicial inválido"
+            )
+
+        return cls(
+            atom=atom,
+            H=H,
+            psi0=psi0,
+            times=times,
+            C_meas=np.sqrt(g) * atom.Age,
+            C_unobs=[],
+            eta=eta,
+            use_hybrid_jumps=False,
+            seed=seed
+        )
+
+    # ========================================================
+    # FACTORY: 3 NIVELES
+    # ========================================================
+
+    @classmethod
+    def from_three_level_system(
+        cls,
+        Omega,
+        Delta,
+        g,
+        gd,
+        ga,
+        times,
+        initial_state="g",
+        eta=1.0,
+        use_hybrid_jumps=True,
+        seed=None
+    ):
+
+        atom = AtomicSystem("3LA")
+
+        H = (
+            -Delta * atom.Aee
+            + 0.5 * Omega * (
+                atom.Aeg + atom.Age
+            )
+        )
+
+        # Estado inicial
+        if initial_state == "g":
+            psi0 = atom.g
+
+        elif initial_state == "e":
+            psi0 = atom.e
+
+        elif initial_state == "a":
+            psi0 = atom.a
+
+        else:
+            raise ValueError(
+                "Estado inicial inválido"
+            )
+
+        C_meas = np.sqrt(g) * atom.Age
+
+        C_unobs = [
+            np.sqrt(gd) * atom.Aae,
+            np.sqrt(ga) * atom.Aag
+        ]
+
+        return cls(
+            atom=atom,
+            H=H,
+            psi0=psi0,
+            times=times,
+            C_meas=C_meas,
+            C_unobs=C_unobs,
+            eta=eta,
+            use_hybrid_jumps=use_hybrid_jumps,
+            seed=seed
+        )
+
+    # ========================================================
+    # PASO DIFUSIVO
+    # ========================================================
+
+    def _diffusive_step(self, psi):
+
+        dW1 = self.rng.normal(
+            0.0,
+            np.sqrt(self.dt)
+        )
+
+        dW2 = self.rng.normal(
+            0.0,
+            np.sqrt(self.dt)
+        )
+
+        dZ = (
+            dW1 + 1j * dW2
+        ) / np.sqrt(2.0)
+
+        H_eff = (
+            self.H
+            - 0.5j * self.CdagC_sum
+        )
+
+        dpsi = (
+            -1j * H_eff * psi
+        ) * self.dt
+
+        dpsi += (
+            np.sqrt(self.eta)
+            * (self.c * psi)
+            * dZ
+        )
+
+        psi_new = (psi + dpsi).unit()
+
+        return psi_new, dZ
+
+    # ========================================================
+    # SALTOS POISSON
+    # ========================================================
+
+    def _poisson_jumps_unobserved(self, psi):
+
+        for Cu in self.unobs:
+
+            rate = float(
+                (
+                    psi.dag()
+                    * Cu.dag()
+                    * Cu
+                    * psi
+                ).real
+            )
+
+            dp = max(
+                0.0,
+                rate * self.dt
+            )
+
+            if self.rng.random() < dp:
+
+                psi = (
+                    Cu * psi
+                ).unit()
+
+        return psi
+
+    # ========================================================
+    # UNA TRAYECTORIA
+    # ========================================================
+
+    def simulate_single_trajectory(self):
+
+        psi = self.psi0
+
+        # ----------------------------------------------------
+        # Observables
+        # ----------------------------------------------------
+
+        populations = {}
+
+        for key in self.pop_ops.keys():
+
+            populations[key] = np.zeros(
+                self.steps
+            )
+
+        photocurrent_real = np.zeros(
+            self.steps
+        )
+
+        photocurrent_imag = np.zeros(
+            self.steps
+        )
+
+        expectation_c = np.zeros(
+            self.steps,
+            dtype=complex
+        )
+
+        dZ_history = np.zeros(
+            self.steps,
+            dtype=complex
+        )
+
+        # ----------------------------------------------------
+        # Evolución
+        # ----------------------------------------------------
+
+        for i in range(self.steps):
+
+            # Heterodina
+            psi, dZ = self._diffusive_step(psi)
+
+            dZ_history[i] = dZ
+
+            # Saltos híbridos
+            if self.use_hybrid:
+
+                psi = (
+                    self._poisson_jumps_unobserved(
+                        psi
+                    )
+                )
+
+            # -----------------------------------------------
+            # Poblaciones
+            # -----------------------------------------------
+
+            for key, op in self.pop_ops.items():
+
+                populations[key][i] = qt.expect(
+                    op,
+                    psi
+                )
+
+            # -----------------------------------------------
+            # Señal heterodina
+            # -----------------------------------------------
+
+            expectation_c[i] = qt.expect(
+                self.c,
+                psi
+            )
+
+            signal_factor = 1.0
+
+            # Shelving
+            if self.level_scheme == "3LA":
+
+                signal_factor = (
+                    1.0
+                    - populations["a"][i]
+                )
+
+            photocurrent_real[i] = (
+                signal_factor
+                * np.sqrt(self.eta)
+                * expectation_c[i].real
+                + dZ.real
+            )
+
+            photocurrent_imag[i] = (
+                signal_factor
+                * np.sqrt(self.eta)
+                * expectation_c[i].imag
+                + dZ.imag
+            )
+
+        # ----------------------------------------------------
+        # Output
+        # ----------------------------------------------------
+
+        results = {
+
+            "photocurrent_real":
+                photocurrent_real,
+
+            "photocurrent_imag":
+                photocurrent_imag,
+
+            "expectation_c":
+                expectation_c,
+
+            "dZ_history":
+                dZ_history
+        }
+
+        # Agregar poblaciones
+        for key in populations:
+
+            results[f"P{key}"] = (
+                populations[key]
+            )
+
+        return results
+
+    # ========================================================
+    # MUCHAS TRAYECTORIAS
+    # ========================================================
+
+    def run_multiple_trajectories(
+        self,
+        n_traj=50
+    ):
+
+        # ----------------------------------------------------
+        # Inicialización
+        # ----------------------------------------------------
+
+        all_populations = {}
+
+        for key in self.pop_ops.keys():
+
+            all_populations[key] = np.zeros(
+                (n_traj, self.steps)
+            )
+
+        all_photocurrent_real = np.zeros(
+            (n_traj, self.steps)
+        )
+
+        all_photocurrent_imag = np.zeros(
+            (n_traj, self.steps)
+        )
+
+        all_expectation_c = np.zeros(
+            (n_traj, self.steps),
+            dtype=complex
+        )
+
+        all_dZ_history = np.zeros(
+            (n_traj, self.steps),
+            dtype=complex
+        )
+
+        # ----------------------------------------------------
+        # Simulación
+        # ----------------------------------------------------
+
+        for k in range(n_traj):
+
+            tr = self.simulate_single_trajectory()
+
+            for key in self.pop_ops.keys():
+
+                all_populations[key][k] = (
+                    tr[f"P{key}"]
+                )
+
+            all_photocurrent_real[k] = (
+                tr["photocurrent_real"]
+            )
+
+            all_photocurrent_imag[k] = (
+                tr["photocurrent_imag"]
+            )
+
+            all_expectation_c[k] = (
+                tr["expectation_c"]
+            )
+
+            all_dZ_history[k] = (
+                tr["dZ_history"]
+            )
+
+            print(
+                f"Trayectoria {k+1}/{n_traj}",
+                end="\r"
+            )
+
+        # ----------------------------------------------------
+        # Estadística
+        # ----------------------------------------------------
+
+        stats = {
+
+            "time":
+                self.times,
+
+            "avg_photocurrent_real":
+                all_photocurrent_real.mean(axis=0),
+
+            "avg_photocurrent_imag":
+                all_photocurrent_imag.mean(axis=0),
+
+            "avg_expectation_c":
+                all_expectation_c.mean(axis=0),
+
+            "traj_photocurrent_real":
+                all_photocurrent_real,
+
+            "traj_photocurrent_imag":
+                all_photocurrent_imag,
+
+            "traj_dZ_history":
+                all_dZ_history,
+        }
+
+        # Poblaciones
+        for key in self.pop_ops.keys():
+
+            stats[f"avg_P{key}"] = (
+                all_populations[key].mean(axis=0)
+            )
+
+            stats[f"traj_P{key}"] = (
+                all_populations[key]
+            )
+
+            stats[f"std_P{key}"] = (
+                all_populations[key].std(axis=0)
+            )
+
+        return stats
+    def run_multiple_trajectories_qutip(
+        self,
+        ntraj=100,
+        store_measurement=True,
+        nsubsteps=1,
+        method="heterodyne"
+    ):
+
+        """
+        Usa smesolve de QuTiP para generar trayectorias.
+
+        Parameters
+        ----------
+        ntraj : int
+            Número de trayectorias.
+
+        store_measurement : bool
+            Guardar corriente heterodina.
+
+        nsubsteps : int
+            Substeps internos de QuTiP.
+
+        method : str
+            "heterodyne" o "homodyne"
+        """
+
+        # ========================================================
+        # OPERADORES DE EXPECTACIÓN
+        # ========================================================
+
+        e_ops = []
+
+        pop_keys = list(self.pop_ops.keys())
+
+        for key in pop_keys:
+            e_ops.append(self.pop_ops[key])
+
+        # ========================================================
+        # COLLAPSE OPERATORS
+        # ========================================================
+
+        c_ops = []
+
+        # canales NO medidos
+        for Cu in self.unobs:
+            c_ops.append(Cu)
+
+        # ========================================================
+        # STOCHASTIC OPERATORS
+        # ========================================================
+
+        sc_ops = [self.c]
+
+        # ========================================================
+        # SME SOLVER
+        # ========================================================
+
+        result = qt.smesolve(
+            H=self.H,
+            rho0=qt.ket2dm(self.psi0),
+            tlist=self.times,
+
+            c_ops=c_ops,
+            sc_ops=sc_ops,
+
+            e_ops=e_ops,
+
+            ntraj=ntraj,
+
+            method=method,
+
+            store_measurement=store_measurement,
+
+            options={
+                "dt": self.dt / nsubsteps,
+                "store_states": False,
+                "progress_bar": True
+            }
+        )
+
+        # ========================================================
+        # EXTRAER EXPECTACIONES
+        # ========================================================
+
+        stats = {
+            "time": self.times
+        }
+
+        for i, key in enumerate(pop_keys):
+
+            traj_data = np.array(
+                result.expect[i]
+            )
+
+            # Si QuTiP devuelve promedio:
+            if traj_data.ndim == 1:
+
+                stats[f"avg_P{key}"] = traj_data
+
+            # Si devuelve todas las trayectorias:
+            else:
+
+                stats[f"traj_P{key}"] = traj_data
+
+                stats[f"avg_P{key}"] = (
+                    traj_data.mean(axis=0)
+                )
+
+                stats[f"std_P{key}"] = (
+                    traj_data.std(axis=0)
+                )
+
+        # ========================================================
+        # MEDICIONES
+        # ========================================================
+
+        if store_measurement:
+
+            meas = np.array(result.measurement)
+
+            # heterodyne:
+            # shape ~ (ntraj, ntimes, 2)
+
+            if method == "heterodyne":
+
+                stats["measurement_real"] = (
+                    meas[:, :, 0]
+                )
+
+                stats["measurement_imag"] = (
+                    meas[:, :, 1]
+                )
+
+                stats["avg_measurement_real"] = (
+                    meas[:, :, 0].mean(axis=0)
+                )
+
+                stats["avg_measurement_imag"] = (
+                    meas[:, :, 1].mean(axis=0)
+                )
+
+            else:
+
+                stats["measurement"] = meas
+
+                stats["avg_measurement"] = (
+                    meas.mean(axis=0)
+                )
+
+        return stats

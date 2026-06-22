@@ -1,0 +1,8 @@
+*.npz
+*.npy
+
+Trayectorias Difusivas/simulation_results/
+Trayectorias Difusivas/simulation_resultsopt/
+
+# archivos txt gigantes
+rho_ee_traj.txt
